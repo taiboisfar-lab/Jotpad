@@ -648,6 +648,21 @@ function addSamples(){
 }
 
 /* ---------- editor (composer and dialog share it) ---------- */
+function scrollKeep(){
+  var keep=[],e=document.activeElement&&document.activeElement.parentElement;
+  for(;e;e=e.parentElement)if(e.scrollTop>0)keep.push([e,e.scrollTop]);
+  var de=document.scrollingElement;
+  if(de&&de.scrollTop>0&&!keep.some(function(k){return k[0]===de}))keep.push([de,de.scrollTop]);
+  return function(){keep.forEach(function(k){k[0].scrollTop=k[1]})};
+}
+function growTA(t,pad){
+  var keep=[],e=t.parentElement;
+  for(;e;e=e.parentElement)if(e.scrollTop>0)keep.push([e,e.scrollTop]);
+  var de=document.scrollingElement;
+  if(de&&de.scrollTop>0&&!keep.some(function(k){return k[0]===de}))keep.push([de,de.scrollTop]);
+  t.style.height='auto';t.style.height=(t.scrollHeight+(pad||0))+'px';
+  keep.forEach(function(k){k[0].scrollTop=k[1]});
+}
 function editor(n,o){
   var ro=!!o.readonly,fpath=[],fbase=0;
   var rootCls=function(){return 'editor c-'+n.color+(n.bg!=='none'?' bg-'+n.bg:'')+(fpath.length?' fv':'')};
@@ -667,7 +682,7 @@ function editor(n,o){
   var cur=null;
   function elFor(r){return body.querySelector('[data-rid="'+r.id+'"]')}
   function taOf(el){return el.querySelector('.rw-t')}
-  function grow(t){t.style.height='auto';t.style.height=t.scrollHeight+'px'}
+  function grow(t){growTA(t,0)}
   function growAll(){body.querySelectorAll('.rw-t').forEach(grow)}
   function phFor(r){return r.kind==='text'?(n.rows.length===1?'Take a note\u2026':''):'List item'}
   function refreshPH(){n.rows.forEach(function(r){var e=elFor(r);if(e)taOf(e).placeholder=phFor(r)})}
@@ -869,7 +884,7 @@ function editor(n,o){
       var bd=h('div',{class:'bx-body'});
       var ta=h('textarea',{class:'bx-text',placeholder:'Write here\u2026','aria-label':'Box text',rows:2,disabled:ro});
       ta.value=b.text;
-      var grow=function(){ta.style.height='auto';ta.style.height=(ta.scrollHeight+2)+'px'};
+      var grow=function(){growTA(ta,2)};
       var flag=function(){ta.classList.toggle('long',ta.scrollHeight>76)};
       ta.addEventListener('input',function(){
         var i=lineInfo(ta),m=/^(- |\* |\[\] )$/.exec(i.line);
@@ -881,7 +896,7 @@ function editor(n,o){
       if(!ro){
         var fm=h('div',{class:'bx-fmt'});
         [['bullet','\u2022 List'],['check','\u2610 Checklist']].forEach(function(k){
-          var bt=h('button',{type:'button',class:'bx-fb',text:k[1],onclick:function(){ta.focus();toggleLine(ta,k[0])}});
+          var bt=h('button',{type:'button',class:'bx-fb',text:k[1],onclick:function(){ta.focus({preventScroll:true});toggleLine(ta,k[0])}});
           bt.addEventListener('mousedown',function(e){e.preventDefault()});fm.append(bt);
         });
         bd.append(fm);
@@ -934,7 +949,7 @@ function editor(n,o){
     ti.addEventListener('input',function(){bx.title=ti.value;var c=trail.querySelector('.fv-cur');if(c)c.textContent=bx.title||'Untitled box';ch()});
     var ta=h('textarea',{class:'fv-text',placeholder:'Write here\u2026','aria-label':'Box text',rows:4,disabled:ro});
     ta.value=bx.text;
-    var gr=function(){ta.style.height='auto';ta.style.height=(ta.scrollHeight+2)+'px'};
+    var gr=function(){growTA(ta,2)};
     ta.addEventListener('input',function(){
       var i=lineInfo(ta),m=/^(- |\* |\[\] )$/.exec(i.line);
       if(m&&ta.selectionStart===i.le){var mk=m[1]==='[] '?MK.check:MK.bullet;ta.value=i.v.slice(0,i.ls)+mk+i.v.slice(i.le);ta.setSelectionRange(i.ls+mk.length,i.ls+mk.length)}
@@ -945,7 +960,7 @@ function editor(n,o){
     if(!ro){
       var fm=h('div',{class:'bx-fmt'});
       [['bullet','\u2022 List'],['check','\u2610 Checklist']].forEach(function(k){
-        var bt=h('button',{type:'button',class:'bx-fb',text:k[1],onclick:function(){ta.focus();toggleLine(ta,k[0])}});
+        var bt=h('button',{type:'button',class:'bx-fb',text:k[1],onclick:function(){ta.focus({preventScroll:true});toggleLine(ta,k[0])}});
         bt.addEventListener('mousedown',function(e){e.preventDefault()});fm.append(bt);
       });
       fv.append(fm);
@@ -955,9 +970,12 @@ function editor(n,o){
     requestAnimationFrame(gr);
     fv.classList.remove('fvin');void fv.offsetWidth;fv.classList.add('fvin');
   }
+  var lastLvl=0;
   function renderBoxes(){
+    var back=lastLvl===fpath.length?scrollKeep():null;lastLvl=fpath.length;
     bxs.replaceChildren();fbase=fpath.length;renderFV();
     var L=curList();L.forEach(function(b){bxs.append(boxEl(b,L,fbase+1))});
+    if(back)back();
   }
   var bxs=h('div',{class:'bxs'});
   var addBtn=ro?null:h('button',{class:'bx-add',type:'button',onclick:function(){
