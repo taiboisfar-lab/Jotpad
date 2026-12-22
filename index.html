@@ -256,6 +256,19 @@ button,input,textarea{font:inherit;color:inherit}
 
 .foot{max-width:76rem;margin:34px auto 0;text-align:center;color:var(--muted);font-size:13px}
 .lnk{border:0;background:none;color:var(--accent);font-weight:600;font-size:13px;text-decoration:underline;cursor:pointer;padding:4px}
+
+.acct.on{color:var(--accent)}
+.acct.err{color:#d98a00}
+.ac-ov{position:fixed;inset:0;z-index:40;display:grid;place-items:center;padding:16px;background:rgba(10,8,6,.5)}
+.ac-ov[hidden]{display:none}
+.ac-card{width:min(26rem,100%);max-height:86vh;overflow:auto;background:var(--surface);color:var(--fg);border:1px solid var(--line);border-radius:20px;padding:20px;box-shadow:var(--shadow-lg);display:flex;flex-direction:column;gap:12px}
+.ac-card h2{margin:0;font-family:var(--font-display);font-size:20px}
+.ac-card p{margin:0;font-size:14px;color:var(--muted);line-height:1.45}
+.ac-btn{border:0;border-radius:12px;padding:11px 16px;font:inherit;font-weight:700;cursor:pointer;background:var(--accent);color:var(--accent-fg)}
+.ac-btn.sec{background:var(--hover);color:var(--fg)}
+.ac-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid var(--line);font-size:14px}
+.ac-row button{border:0;background:var(--hover);color:var(--fg);border-radius:10px;padding:7px 12px;font:inherit;font-weight:600;cursor:pointer}
+.ac-h{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 </style></head><body>
 
 <div class="wrap">
@@ -265,6 +278,7 @@ button,input,textarea{font:inherit;color:inherit}
       <label class="search"><span id="si"></span><input id="q" type="search" placeholder="Search notes" aria-label="Search notes" autocomplete="off"></label>
       <button class="ib" id="layoutBtn" type="button"></button>
       <button class="ib" id="themeBtn" type="button"></button>
+      <button class="ib acct" id="acctBtn" type="button" aria-label="Account and sync" title="Sync"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5 4.25 4.25 0 0 1 17.5 18z"/></svg></button>
     </div>
     <nav class="views" id="nav" aria-label="Views"></nav>
   </div>
@@ -277,6 +291,9 @@ button,input,textarea{font:inherit;color:inherit}
 <div class="overlay" id="overlay" hidden><div class="panel" id="panel" role="dialog" aria-modal="true" aria-label="Edit note"></div></div>
 <div class="toast" id="toast" role="status" hidden></div>
 
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script>
 
 (function(){
@@ -405,13 +422,18 @@ function setFlag(n,patch,msg){
   if(msg)toast(msg,function(){Object.assign(n,prev);commit(n)});
 }
 function applySnapshot(snap){
-  var next=new Map(),definitive=!snap.metadata.fromCache;
+  if(snap.metadata.fromCache)return;
+  var next=new Map();
   snap.docs.forEach(function(d){var x=d.data();if(x&&x.id)next.set(x.id,norm(clone(x)))});
-  if(definitive)st.notes.forEach(function(n,id){if(n._u&&!next.has(id)){next.set(id,n);pending.set(id,n);setTimeout(function(){flush(id)},0)}});
+  st.notes.forEach(function(n,id){
+    if(!n._u)return;
+    var r=next.get(id);
+    if(!r||(r.updated||0)<=(n.updated||0)){next.set(id,n);pending.set(id,n);setTimeout(function(){flush(id)},0)}
+  });
   pending.forEach(function(n,id){next.set(id,n)});
   st.notes=next;st.connecting=false;saveCache();
-  if(definitive){clearTimeout(slowTimer);setStatus('')}
-  scheduleRender();
+  clearTimeout(slowTimer);setStatus('');setAcct(true);
+  scheduleRender();autoBackup();
 }
 function setStatus(msg){var s=$('#status');s.textContent=msg;s.hidden=!msg}
 
@@ -921,6 +943,100 @@ $('#importFile').addEventListener('change',function(e){var f=e.target.files[0];i
 
 /* ---------- offline setup ---------- */
 st.connecting=false;renderAll();
+/* ---------- cloud sync (Firebase) ---------- */
+var FBCFG={apiKey:"AIzaSyBF1seoS41awn0SVCIcA3Xbp5g5OOMUBno",authDomain:"jotypad.firebaseapp.com",projectId:"jotypad",storageBucket:"jotypad.firebasestorage.app",messagingSenderId:"493914028034",appId:"1:493914028034:web:9328b2bedb321d9309cf1b"};
+var auth=null,fdb=null,unsub=null,user=null,synced=false,BKEEP=7;
+function setAcct(ok){
+  if(ok!==undefined)synced=ok;
+  var b=$('#acctBtn');b.classList.toggle('on',!!user&&synced);b.classList.toggle('err',!!user&&!synced);
+  b.title=user?(synced?'Synced as '+(user.email||''):'Waiting to sync'):'Sign in to sync';
+}
+function syncInit(){
+  if(!window.firebase){setAcct();return}
+  try{firebase.initializeApp(FBCFG);auth=firebase.auth();fdb=firebase.firestore()}catch(e){return}
+  auth.onAuthStateChanged(function(u){user=u;synced=false;if(u)attach(u);else detach();setAcct();if(!$('#acOv').hidden)openAcct()});
+}
+function attach(u){
+  var key='jotpad.migrated.'+u.uid;
+  try{if(!localStorage.getItem(key)){st.notes.forEach(function(n){n._u=1});saveCache();localStorage.setItem(key,'1')}}catch(e){}
+  col=fdb.collection('users').doc(u.uid).collection('notes');
+  setStatus('Syncing…');
+  clearTimeout(slowTimer);slowTimer=setTimeout(function(){setStatus('Offline. Changes are saved on this device and sync later.')},8000);
+  if(unsub)unsub();
+  unsub=col.onSnapshot(applySnapshot,function(err){setStatus('Sync problem: '+((err&&err.code)||'error'))});
+}
+function detach(){if(unsub)unsub();unsub=null;col=null;clearTimeout(slowTimer);setStatus('')}
+function signIn(){
+  if(!auth){toast('Sync needs internet the first time.');return}
+  var pr=new firebase.auth.GoogleAuthProvider();
+  auth.signInWithPopup(pr).catch(function(e){
+    var c=e&&e.code;
+    if(c==='auth/popup-blocked'||c==='auth/operation-not-supported-in-this-environment')auth.signInWithRedirect(pr);
+    else if(c!=='auth/popup-closed-by-user'&&c!=='auth/cancelled-popup-request')toast('Sign-in failed ('+c+')');
+  });
+}
+/* backups */
+function bkCol(){return fdb.collection('users').doc(user.uid).collection('backups')}
+function stripN(n){var c=clone(n);delete c._u;delete c._v;return c}
+function backupNow(manual){
+  if(!user||!fdb||!st.notes.size)return Promise.resolve(false);
+  var data=JSON.stringify(Array.from(st.notes.values()).map(stripN));
+  if(data.length>900000){if(manual)toast('Notes are too big for a cloud backup. Use Export backup.');return Promise.resolve(false)}
+  var now=new Date(),id=now.toISOString().slice(0,19).replace(/:/g,'-');
+  return bkCol().doc(id).set({created:now.getTime(),count:st.notes.size,data:data}).then(function(){
+    try{localStorage.setItem('jotpad.lastbk.'+user.uid,now.toISOString().slice(0,10))}catch(e){}
+    return bkCol().orderBy('created','desc').get().then(function(q){
+      q.docs.slice(BKEEP).forEach(function(d){d.ref.delete()});return true;
+    });
+  }).catch(function(){if(manual)toast("Couldn't back up right now.");return false});
+}
+function autoBackup(){
+  if(!user)return;
+  var today=new Date().toISOString().slice(0,10),last='';
+  try{last=localStorage.getItem('jotpad.lastbk.'+user.uid)||''}catch(e){}
+  if(last!==today)backupNow(false);
+}
+function restoreBackup(id){
+  bkCol().doc(id).get().then(function(d){
+    var arr=JSON.parse(d.data().data),c=0;
+    arr.forEach(function(x){if(x&&x.id){var n=norm(clone(x));st.notes.set(n.id,n);commit(n);c++}});
+    toast('Restored '+c+' notes');closeAcct();
+  }).catch(function(){toast("Couldn't restore that backup.")});
+}
+/* account dialog */
+function mkE(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e}
+var ov=mkE('div','ac-ov');ov.id='acOv';ov.hidden=true;document.body.appendChild(ov);
+ov.addEventListener('mousedown',function(e){if(e.target===ov)closeAcct()});
+function closeAcct(){ov.hidden=true}
+function openAcct(){
+  ov.hidden=false;ov.textContent='';
+  var c=mkE('div','ac-card');ov.appendChild(c);
+  if(!user){
+    c.append(mkE('h2',0,'Sync your notes'),mkE('p',0,'Sign in with Google to keep the same notes on your phone and laptop. They work offline and sync when you are online.'));
+    var b=mkE('button','ac-btn','Sign in with Google');b.type='button';b.onclick=signIn;c.append(b);
+  }else{
+    c.append(mkE('h2',0,'Account'),mkE('p',0,(user.email||'Signed in')+(synced?' · synced':' · waiting for network')));
+    var bn=mkE('button','ac-btn','Back up now');bn.type='button';
+    bn.onclick=function(){bn.disabled=true;backupNow(true).then(function(ok){if(ok)toast('Cloud backup saved');openAcct()})};
+    c.append(bn,mkE('div','ac-h','Cloud backups (last '+BKEEP+')'));
+    var box=mkE('div');c.append(box);box.append(mkE('p',0,'Loading…'));
+    bkCol().orderBy('created','desc').get().then(function(q){
+      box.textContent='';
+      if(!q.docs.length){box.append(mkE('p',0,'No backups yet.'));return}
+      q.docs.forEach(function(d){
+        var x=d.data(),r=mkE('div','ac-row');
+        r.append(mkE('span',0,new Date(x.created).toLocaleString()+' · '+x.count+' notes'));
+        var rb=mkE('button',0,'Restore');rb.type='button';rb.onclick=function(){restoreBackup(d.id)};r.append(rb);box.append(r);
+      });
+      box.append(mkE('p',0,'Restore adds the backup notes back and overwrites notes with the same id. Newer notes are kept.'));
+    }).catch(function(){box.textContent='';box.append(mkE('p',0,'Backups need internet.'))});
+    var so=mkE('button','ac-btn sec','Sign out');so.type='button';so.onclick=function(){auth.signOut();closeAcct()};c.append(so);
+  }
+  var cl=mkE('button','ac-btn sec','Close');cl.type='button';cl.onclick=closeAcct;c.append(cl);
+}
+$('#acctBtn').addEventListener('click',openAcct);
+document.addEventListener('keydown',function(e){if(e.key==='Escape'&&!ov.hidden)closeAcct()});
+syncInit();
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(function(){});
 if('serviceWorker' in navigator)window.addEventListener('load',function(){navigator.serviceWorker.register('sw.js').catch(function(){})});
 })();
